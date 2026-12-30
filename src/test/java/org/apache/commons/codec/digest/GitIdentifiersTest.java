@@ -239,6 +239,36 @@ class GitIdentifiersTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"..", "bad\0dir", "\uD800", "\uDC00"})
+    void testRejectsInvalidDirectoryNames(final String name) {
+        final GitIdentifiers.TreeIdBuilder builder = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        assertThrows(IllegalArgumentException.class, () -> builder.addDirectory("parent/" + name));
+        assertThrows(IllegalArgumentException.class, () -> builder.addFile(GitIdentifiers.FileMode.REGULAR, name + "/file", HELLO_CONTENT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ".", "..", "a\0b", "\uD800", "\uDC00", "a\uD800b", "\uD800\uD800", "\uDC00\uD800"})
+    void testRejectsInvalidEntryNames(final String name) {
+        assertThrows(IllegalArgumentException.class, () -> new DirectoryEntry(name, GitIdentifiers.FileMode.REGULAR, ZERO_ID));
+        final GitIdentifiers.TreeIdBuilder builder = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        assertThrows(IllegalArgumentException.class, () -> builder.addFile(GitIdentifiers.FileMode.REGULAR, name, HELLO_CONTENT));
+        assertThrows(IllegalArgumentException.class,
+                () -> builder.addFile(GitIdentifiers.FileMode.REGULAR, name, HELLO_CONTENT.length, new ByteArrayInputStream(HELLO_CONTENT)));
+        assertThrows(IllegalArgumentException.class, () -> builder.addSymbolicLink(name, "target"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"?", "a\nb", "\uD83D\uDE00"})
+    void testTreeIdAcceptsValidEntryNames(final String name) throws Exception {
+        final GitIdentifiers.TreeIdBuilder builder = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        builder.addFile(GitIdentifiers.FileMode.REGULAR, name, HELLO_CONTENT);
+        assertEquals(20, builder.get().length);
+        final GitIdentifiers.TreeIdBuilder directory = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        directory.addDirectory(name).addFile(GitIdentifiers.FileMode.REGULAR, "file", HELLO_CONTENT);
+        assertEquals(20, directory.get().length);
+    }
+
+    @ParameterizedTest
     @MethodSource("virtualTreeProvider")
     void testTreeIdBuilder(final String algorithm, final byte[] helloId, final byte[] linkId, final byte[] linkTxtId, final byte[] runId,
             final byte[] srcTreeId, final byte[] mainTreeId) throws Exception {
@@ -373,5 +403,41 @@ class GitIdentifiersTest {
         // Check trees
         assertArrayEquals(mainTreeId, GitIdentifiers.treeId(md, tempDir));
         assertArrayEquals(srcTreeId, GitIdentifiers.treeId(md, src));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x", "parent/x"})
+    void testTreeIdRejectsFileDirectoryConflicts(final String name) throws Exception {
+        final GitIdentifiers.TreeIdBuilder fileFirst = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        fileFirst.addFile(GitIdentifiers.FileMode.REGULAR, name, HELLO_CONTENT);
+        fileFirst.addDirectory(name);
+        assertThrows(IllegalStateException.class, fileFirst::get);
+        final GitIdentifiers.TreeIdBuilder directoryFirst = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        directoryFirst.addDirectory(name);
+        directoryFirst.addSymbolicLink(name, "target");
+        assertThrows(IllegalStateException.class, directoryFirst::get);
+    }
+
+    @Test
+    void testTreeIdRejectsNulSerializationCollision() throws Exception {
+        final MessageDigest md = DigestUtils.getSha1Digest();
+        final byte[] a = "2161978".getBytes(StandardCharsets.UTF_8);
+        final byte[] b = "payload".getBytes(StandardCharsets.UTF_8);
+        final byte[] blobId = GitIdentifiers.blobId(md, a);
+        assertEquals("615d6b396b134e0c1a617b0b7050632d627d154f", Hex.encodeHexString(blobId));
+        final GitIdentifiers.TreeIdBuilder legitimate = GitIdentifiers.treeIdBuilder(md);
+        legitimate.addFile(GitIdentifiers.FileMode.REGULAR, "a", a);
+        legitimate.addFile(GitIdentifiers.FileMode.REGULAR, "b", b);
+        assertEquals("cb1e930df28b6dc3ab8933ff7a8d233f1c189460", Hex.encodeHexString(legitimate.get()));
+        // Without validation this single entry serializes identically to the legitimate two-entry tree.
+        final String forgedName = "a\0" + new String(blobId, StandardCharsets.UTF_8) + "100644 b";
+        final GitIdentifiers.TreeIdBuilder forged = GitIdentifiers.treeIdBuilder(md);
+        assertThrows(IllegalArgumentException.class, () -> forged.addFile(GitIdentifiers.FileMode.REGULAR, forgedName, b));
+    }
+
+    @Test
+    void testTreeIdRejectsTrailingSlash() {
+        final GitIdentifiers.TreeIdBuilder builder = GitIdentifiers.treeIdBuilder(DigestUtils.getSha1Digest());
+        assertThrows(IllegalArgumentException.class, () -> builder.addFile(GitIdentifiers.FileMode.REGULAR, "dir/", HELLO_CONTENT));
     }
 }
